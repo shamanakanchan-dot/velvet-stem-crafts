@@ -2,9 +2,11 @@ import React, { useState, useEffect, useContext, createContext, useMemo, useRef 
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
-  signInAnonymously,
-  signInWithCustomToken,
+  setPersistence,
+  browserLocalPersistence,
+  createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut,
   onAuthStateChanged
 } from 'firebase/auth';
@@ -63,6 +65,10 @@ const firebaseConfig =
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
+// Keep customers logged in on this device; new devices require email & password
+setPersistence(auth, browserLocalPersistence).catch((err) =>
+  console.error('Auth persistence error:', err)
+);
 const db = getFirestore(app);
 const appId = typeof __app_id !== 'undefined' ? __app_id : 'velvet-stem-studio';
 
@@ -193,6 +199,8 @@ function useStore() {
 // ==========================================
 export default function App() {
   const [user, setUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [isCustomerLoggedIn, setIsCustomerLoggedIn] = useState(false);
   const [page, setPage] = useState('home'); // home | shop | custom | track | story | admin
   const [searchQuery, setSearchQuery] = useState('');
   const [storeSettings, setStoreSettings] = useState(DEFAULT_SETTINGS);
@@ -328,29 +336,111 @@ export default function App() {
     }
   }, []);
 
-  // Firebase Auth (Anonymous / Custom Token / Email & Password Admin)
+  // Firebase Auth (Persistent Email/Password Login on this device)
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (u) => {
-      if (u) {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      if (u && u.email && !u.isAnonymous) {
         setUser(u);
-        if (u.email && !u.isAnonymous) {
+        setIsCustomerLoggedIn(true);
+        const ownerEmails = [
+          (storeSettings.ownerEmail || '').toLowerCase().trim(),
+          (storeSettings.coAdminEmail || '').toLowerCase().trim()
+        ].filter(Boolean);
+        if (ownerEmails.length > 0 && ownerEmails.includes(u.email.toLowerCase())) {
           setOwnerSessionEmail(u.email);
           setIsAdmin(true);
+        } else {
+          setOwnerSessionEmail('');
+          setIsAdmin(false);
         }
       } else {
-        try {
-          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-            await signInWithCustomToken(auth, __initial_auth_token);
-          } else {
-            await signInAnonymously(auth);
-          }
-        } catch (err) {
-          console.error('Auth init error:', err);
-        }
+        setUser(null);
+        setIsCustomerLoggedIn(false);
+        setIsAdmin(false);
+        setOwnerSessionEmail('');
       }
+      setAuthReady(true);
     });
     return () => unsub();
-  }, []);
+  }, [storeSettings.ownerEmail, storeSettings.coAdminEmail]);
+
+  const signInCustomer = async (emailInput, passwordInput) => {
+    const cleanEmail = (emailInput || '').toLowerCase().trim();
+    const cleanPass = (passwordInput || '').trim();
+    if (!cleanEmail || !cleanPass) {
+      showToast('Please enter both your email and password.', 'error');
+      return false;
+    }
+    try {
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, cleanPass);
+      setUser(cred.user);
+      setIsCustomerLoggedIn(true);
+      showToast(`Welcome back, ${cleanEmail.split('@')[0]}!`);
+      return true;
+    } catch (err) {
+      console.error('Customer sign-in error:', err);
+      showToast('Invalid email or password. Please try again.', 'error');
+      return false;
+    }
+  };
+
+  const signUpCustomer = async (emailInput, passwordInput) => {
+    const cleanEmail = (emailInput || '').toLowerCase().trim();
+    const cleanPass = (passwordInput || '').trim();
+    if (!cleanEmail || cleanPass.length < 6) {
+      showToast('Enter a valid email and a password of at least 6 characters.', 'error');
+      return false;
+    }
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPass);
+      setUser(cred.user);
+      setIsCustomerLoggedIn(true);
+      showToast('Account created! Welcome to Velvet & Stem Crafts.');
+      return true;
+    } catch (err) {
+      console.error('Customer sign-up error:', err);
+      if (err.code === 'auth/email-already-in-use') {
+        showToast('An account with this email already exists. Please Sign In.', 'error');
+      } else {
+        showToast(err.message || 'Could not create account.', 'error');
+      }
+      return false;
+    }
+  };
+
+  const logoutUser = async () => {
+    try {
+      await signOut(auth);
+      setIsCustomerLoggedIn(false);
+      setIsAdmin(false);
+      setOwnerSessionEmail('');
+      setPage('home');
+      showToast('Signed out successfully.');
+    } catch (err) {
+      console.error('Sign-out error:', err);
+    }
+  };
+
+  const resetCustomerPassword = async (emailInput) => {
+    const cleanEmail = (emailInput || '').toLowerCase().trim();
+    if (!cleanEmail) {
+      showToast('Enter your email address first, then tap Forgot password.', 'error');
+      return false;
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      showToast(`Password reset link sent to ${cleanEmail}! Check your inbox.`);
+      return true;
+    } catch (err) {
+      console.error('Password reset error:', err);
+      if (err.code === 'auth/user-not-found') {
+        showToast('No account found with this email address.', 'error');
+      } else {
+        showToast(err.message || 'Could not send reset email.', 'error');
+      }
+      return false;
+    }
+  };
 
   // Firestore Real-Time Listeners
   useEffect(() => {
@@ -405,7 +495,7 @@ export default function App() {
     };
   }, [user]);
 
-  // Real-time Customer Notification Watcher:
+  // Real-time Customer Notification Watcher
   useEffect(() => {
     if (!recentOrderCode || orders.length === 0) return;
     const myOrder = orders.find((o) => o.orderCode === recentOrderCode);
@@ -428,7 +518,7 @@ export default function App() {
     }
   }, [orders, recentOrderCode, storeSettings.businessName]);
 
-  // Real-time Custom Request Notification Watcher (same "Tap to track" notification flow)
+  // Real-time Custom Request Notification Watcher
   useEffect(() => {
     if (!recentCustomPhone || customRequests.length === 0) return;
     const cleanPhone = String(recentCustomPhone).replace(/\D/g, '');
@@ -498,6 +588,7 @@ export default function App() {
       const cred = await signInWithEmailAndPassword(auth, normalizedEmail, cleanPass);
       setOwnerSessionEmail(cred.user.email || normalizedEmail);
       setIsAdmin(true);
+      setIsCustomerLoggedIn(true);
       showToast('Welcome back, Admin!');
       return true;
     } catch (err) {
@@ -510,6 +601,11 @@ export default function App() {
   // Cart Helpers
   const addToCart = (product, color) => {
     const chosenColor = color || (product.colors && product.colors[0]) || 'Default';
+    const itemImage =
+      (product.colorImages && product.colorImages[chosenColor]) ||
+      product.imageUrl ||
+      product.image ||
+      '';
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.id === product.id && i.color === chosenColor);
       if (idx > -1) {
@@ -522,11 +618,13 @@ export default function App() {
           name: product.name,
           price: Number(product.price) || 0,
           emoji: product.emoji || '🌸',
+          imageUrl: itemImage,
           color: chosenColor,
           qty: 1
         }
       ];
     });
+    setIsCartOpen(true);
     showToast(`Added ${product.name} (${chosenColor}) to bag!`);
   };
 
@@ -770,7 +868,7 @@ export default function App() {
     }
   };
 
-  // Update Order Status (native desktop/mobile banner notification instead of email)
+  // Update Order Status
   const updateOrderStatus = async (orderId, newStatus) => {
     const targetOrder = orders.find((o) => o.id === orderId);
     setOrders((prev) =>
@@ -871,6 +969,11 @@ export default function App() {
 
   const contextValue = {
     user,
+    isCustomerLoggedIn,
+    signInCustomer,
+    signUpCustomer,
+    resetCustomerPassword,
+    logoutUser,
     page,
     setPage,
     searchQuery,
@@ -907,6 +1010,41 @@ export default function App() {
     clearCustomerOrder,
     showToast
   };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center">
+        <div className="text-center space-y-2">
+          <Sparkles className="w-6 h-6 mx-auto text-[#1C1917] animate-pulse" />
+          <p className="text-[11px] uppercase tracking-[0.2em] text-stone-500">
+            Loading {storeSettings.businessName}...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isCustomerLoggedIn && !isAuthModalOpen) {
+    return (
+      <StoreContext.Provider value={contextValue}>
+        <CustomerAuthGate />
+        {toast && (
+          <div
+            className={`fixed bottom-6 right-6 z-50 px-6 py-3.5 rounded-none shadow-2xl text-white text-xs tracking-wide uppercase font-medium flex items-center gap-2.5 animate-pop-in ${
+              toast.type === 'error' ? 'bg-rose-800' : 'bg-[#1C1917]'
+            }`}
+          >
+            {toast.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-rose-200" />
+            ) : (
+              <Check className="w-4 h-4 text-amber-200" />
+            )}
+            <span>{toast.message}</span>
+          </div>
+        )}
+      </StoreContext.Provider>
+    );
+  }
 
   return (
     <StoreContext.Provider value={contextValue}>
@@ -991,6 +1129,147 @@ export default function App() {
 }
 
 // ==========================================
+// CUSTOMER LOGIN / SIGN UP GATE
+// ==========================================
+function CustomerAuthGate() {
+  const {
+    storeSettings,
+    signInCustomer,
+    signUpCustomer,
+    resetCustomerPassword,
+    setIsAuthModalOpen
+  } = useStore();
+  const [mode, setMode] = useState('login'); // login | signup
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      if (mode === 'login') {
+        await signInCustomer(email, password);
+      } else {
+        await signUpCustomer(email, password);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setResetting(true);
+    try {
+      await resetCustomerPassword(email);
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-white border border-stone-200 p-8 sm:p-10 shadow-xl space-y-6 animate-pop-in">
+        <div className="text-center space-y-2">
+          <div className="w-12 h-12 mx-auto bg-[#1C1917] text-amber-200 flex items-center justify-center">
+            <Lock className="w-5 h-5" />
+          </div>
+          <h1
+            onDoubleClick={() => setIsAuthModalOpen(true)}
+            className="font-serif text-2xl sm:text-3xl text-[#1C1917] select-none cursor-default"
+          >
+            {storeSettings.businessName}
+          </h1>
+          <p className="text-[11px] uppercase tracking-[0.2em] text-stone-500">
+            {mode === 'login' ? 'Sign in to enter the store' : 'Create your customer account'}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 border border-stone-200 p-1 bg-[#FAF9F6]">
+          <button
+            type="button"
+            onClick={() => setMode('login')}
+            className={`py-2 text-[10px] uppercase tracking-[0.18em] font-bold transition-all ${
+              mode === 'login' ? 'bg-[#1C1917] text-white' : 'text-stone-500 hover:text-[#1C1917]'
+            }`}
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('signup')}
+            className={`py-2 text-[10px] uppercase tracking-[0.18em] font-bold transition-all ${
+              mode === 'signup' ? 'bg-[#1C1917] text-white' : 'text-stone-500 hover:text-[#1C1917]'
+            }`}
+          >
+            Create Account
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-[10px] uppercase tracking-[0.16em] font-bold text-stone-600 mb-1.5">
+              Email Address
+            </label>
+            <input
+              required
+              type="email"
+              placeholder="you@gmail.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
+            />
+          </div>
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-[10px] uppercase tracking-[0.16em] font-bold text-stone-600">
+                Password
+              </label>
+              {mode === 'login' && (
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  disabled={resetting}
+                  className="text-[10px] uppercase tracking-[0.12em] font-semibold text-stone-500 hover:text-[#1C1917] underline underline-offset-2 disabled:opacity-50"
+                >
+                  {resetting ? 'Sending...' : 'Forgot Password?'}
+                </button>
+              )}
+            </div>
+            <input
+              required
+              type="password"
+              minLength={6}
+              placeholder={mode === 'signup' ? 'Create a password (min 6 chars)' : 'Enter your password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full py-3.5 bg-[#1C1917] text-white text-[11px] uppercase tracking-[0.22em] font-semibold hover:bg-stone-800 transition-all disabled:opacity-60"
+          >
+            {submitting
+              ? 'Please wait...'
+              : mode === 'login'
+              ? 'Enter Store'
+              : 'Create Account & Enter'}
+          </button>
+        </form>
+
+        <p className="text-[11px] text-center text-stone-400">
+          You&apos;ll stay signed in on this device. Sign in with your email &amp; password to access your account on another device.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
 // NAVBAR
 // ==========================================
 function Navbar() {
@@ -999,10 +1278,12 @@ function Navbar() {
     page,
     setPage,
     cartCount,
+    recentOrderCodes,
     setIsCartOpen,
     isAdmin,
     ownerSessionEmail,
-    setIsAuthModalOpen
+    setIsAuthModalOpen,
+    logoutUser
   } = useStore();
 
   const navItems = [
@@ -1086,6 +1367,23 @@ function Navbar() {
           >
             <ShoppingBag className="w-3.5 h-3.5" />
             <span>Bag ({cartCount})</span>
+            {cartCount > 0 && (
+              <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse" />
+            )}
+            {cartCount === 0 && recentOrderCodes && recentOrderCodes.length > 0 && (
+              <span className="px-1.5 py-0.5 bg-amber-200 text-[#1C1917] text-[9px] font-bold leading-none">
+                {recentOrderCodes.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={logoutUser}
+            title="Sign Out"
+            className="flex items-center gap-1.5 px-3 py-2 border border-stone-300 bg-white text-[10px] uppercase tracking-[0.15em] font-medium text-stone-700 hover:border-[#1C1917] transition-all"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Sign Out</span>
           </button>
         </div>
       </div>
@@ -3225,7 +3523,6 @@ function TrackOrderPage() {
                 </span>
               </div>
 
-              {/* 6-Step Progress Bar (same as regular orders) */}
               {!isDeclined ? (
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                   {customSteps.map((step, idx) => {
@@ -3324,11 +3621,15 @@ function CartDrawer() {
     setIsCartOpen,
     placeOrder,
     setPage,
-    recentOrderCodes
+    recentOrderCodes,
+    orders,
+    products,
+    showToast
   } = useStore();
 
   const [step, setStep] = useState('bag'); // bag | checkout | success
   const [placedOrder, setPlacedOrder] = useState(null);
+  const [formError, setFormError] = useState('');
   const [form, setForm] = useState({
     customerName: '',
     phone: '',
@@ -3379,6 +3680,23 @@ function CartDrawer() {
 
   const handleCheckout = async (e) => {
     e.preventDefault();
+    const missing = [];
+    if (!form.customerName.trim()) missing.push('Full Name');
+    const cleanPhone = String(form.phone || '').replace(/\D/g, '');
+    if (cleanPhone.length < 10) missing.push('Valid 10-digit Phone Number');
+    if (!form.email.trim() || !form.email.includes('@')) missing.push('Valid Email Address');
+    if (!form.address.trim()) missing.push('Delivery Address');
+    if (!form.city.trim()) missing.push('City');
+    if (!form.pincode.trim()) missing.push('Pincode');
+
+    if (missing.length > 0) {
+      const msg = `Please fill in: ${missing.join(', ')}`;
+      setFormError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    setFormError('');
     const order = await placeOrder(form);
     if (order) {
       setPlacedOrder(order);
@@ -3429,43 +3747,61 @@ function CartDrawer() {
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {cart.map((item) => (
-                    <div
-                      key={`${item.id}-${item.color}`}
-                      className="flex items-center justify-between gap-3 border-b border-stone-100 pb-4"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-12 h-12 bg-[#FAF9F6] border border-stone-200 flex items-center justify-center text-2xl">
-                          {item.emoji || '🌸'}
+                  {cart.map((item) => {
+                    const matchedProduct = products.find((p) => p.id === item.id);
+                    const thumb =
+                      item.imageUrl ||
+                      (matchedProduct &&
+                        ((matchedProduct.colorImages && matchedProduct.colorImages[item.color]) ||
+                          matchedProduct.imageUrl ||
+                          matchedProduct.image)) ||
+                      '';
+                    return (
+                      <div
+                        key={`${item.id}-${item.color}`}
+                        className="flex items-center justify-between gap-3 border-b border-stone-100 pb-4"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {thumb ? (
+                            <img
+                              src={thumb}
+                              alt={item.name}
+                              className="w-12 h-12 object-cover border border-stone-200 bg-[#FAF9F6] shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 bg-[#FAF9F6] border border-stone-200 flex items-center justify-center text-2xl shrink-0">
+                              {item.emoji || '🌸'}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-[#1C1917] truncate">
+                              {item.name}
+                            </div>
+                            <div className="text-[11px] text-stone-500">
+                              {item.color} • ₹{item.price}
+                            </div>
+                          </div>
                         </div>
-                        <div>
-                          <div className="text-sm font-medium text-[#1C1917]">
-                            {item.name}
-                          </div>
-                          <div className="text-[11px] text-stone-500">
-                            {item.color} • ₹{item.price}
-                          </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            onClick={() => updateCartQty(item.id, item.color, -1)}
+                            className="w-7 h-7 border border-stone-300 text-xs font-bold hover:border-[#1C1917]"
+                          >
+                            -
+                          </button>
+                          <span className="text-xs font-semibold w-4 text-center">
+                            {item.qty}
+                          </span>
+                          <button
+                            onClick={() => updateCartQty(item.id, item.color, 1)}
+                            className="w-7 h-7 border border-stone-300 text-xs font-bold hover:border-[#1C1917]"
+                          >
+                            +
+                          </button>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => updateCartQty(item.id, item.color, -1)}
-                          className="w-7 h-7 border border-stone-300 text-xs font-bold hover:border-[#1C1917]"
-                        >
-                          -
-                        </button>
-                        <span className="text-xs font-semibold w-4 text-center">
-                          {item.qty}
-                        </span>
-                        <button
-                          onClick={() => updateCartQty(item.id, item.color, 1)}
-                          className="w-7 h-7 border border-stone-300 text-xs font-bold hover:border-[#1C1917]"
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
@@ -3475,24 +3811,48 @@ function CartDrawer() {
                     Your Previous Orders
                   </p>
                   <div className="flex flex-wrap gap-2">
-                    {recentOrderCodes.map((code) => (
-                      <button
-                        key={code}
-                        type="button"
-                        onClick={() => {
-                          try {
-                            localStorage.setItem('vs_track_jump', code);
-                          } catch {
-                            // Ignore storage quota errors
-                          }
-                          setIsCartOpen(false);
-                          setPage('track');
-                        }}
-                        className="px-3 py-1.5 bg-[#FAF9F6] border border-stone-300 text-[#1C1917] text-[11px] font-bold hover:border-[#1C1917] hover:bg-[#1C1917] hover:text-amber-200 transition-all"
-                      >
-                        {code}
-                      </button>
-                    ))}
+                    {recentOrderCodes.map((code) => {
+                      const matchedOrder = orders.find((o) => o.orderCode === code);
+                      const firstItem = matchedOrder?.items?.[0];
+                      const matchedProd = firstItem
+                        ? products.find((p) => p.id === firstItem.id)
+                        : null;
+                      const prevThumb =
+                        (matchedProd &&
+                          ((firstItem?.color && matchedProd.colorImages?.[firstItem.color]) ||
+                            matchedProd.imageUrl ||
+                            matchedProd.image)) ||
+                        '';
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => {
+                            try {
+                              localStorage.setItem('vs_track_jump', code);
+                            } catch {
+                              // Ignore storage quota errors
+                            }
+                            setIsCartOpen(false);
+                            setPage('track');
+                          }}
+                          className="pl-1.5 pr-3 py-1 bg-[#FAF9F6] border border-stone-300 text-[#1C1917] text-[11px] font-bold hover:border-[#1C1917] hover:bg-[#1C1917] hover:text-amber-200 transition-all flex items-center gap-2"
+                        >
+                          {prevThumb ? (
+                            <img
+                              src={prevThumb}
+                              alt={firstItem?.name || code}
+                              className="w-6 h-6 object-cover border border-stone-200 bg-white shrink-0"
+                            />
+                          ) : (
+                            <span className="w-6 h-6 flex items-center justify-center bg-white border border-stone-200 text-xs shrink-0">
+                              {matchedProd?.emoji || '🌸'}
+                            </span>
+                          )}
+                          <span>{code}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -3500,39 +3860,57 @@ function CartDrawer() {
           )}
 
           {step === 'checkout' && (
-            <form id="checkout-form" onSubmit={handleCheckout} className="space-y-4">
+            <form id="checkout-form" onSubmit={handleCheckout} noValidate className="space-y-4">
+              {formError && (
+                <div className="p-3 bg-rose-50 border border-rose-300 text-rose-800 text-xs font-medium flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
               <input
                 required
                 type="text"
-                placeholder="Full Name"
+                placeholder="Full Name *"
                 value={form.customerName}
-                onChange={(e) => setForm({ ...form, customerName: e.target.value })}
-                className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm"
+                onChange={(e) => {
+                  setForm({ ...form, customerName: e.target.value });
+                  if (formError) setFormError('');
+                }}
+                className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
               />
               <input
                 required
                 type="tel"
-                placeholder="WhatsApp Phone Number"
+                placeholder="WhatsApp Phone Number *"
                 value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm"
+                onChange={(e) => {
+                  setForm({ ...form, phone: e.target.value });
+                  if (formError) setFormError('');
+                }}
+                className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
               />
               <input
                 required
                 type="email"
-                placeholder="Email Address (for order confirmation)"
+                placeholder="Email Address (for order confirmation) *"
                 value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm"
+                onChange={(e) => {
+                  setForm({ ...form, email: e.target.value });
+                  if (formError) setFormError('');
+                }}
+                className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
               />
               <div className="relative">
                 <input
                   required
                   type="text"
-                  placeholder="Delivery Address (start typing...)"
+                  placeholder="Delivery Address (start typing...) *"
                   value={form.address}
-                  onChange={(e) => handleAddressSearch(e.target.value)}
-                  className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm"
+                  onChange={(e) => {
+                    handleAddressSearch(e.target.value);
+                    if (formError) setFormError('');
+                  }}
+                  className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
                 />
                 {isSearchingAddress && (
                   <p className="text-[10px] text-stone-400 mt-1">Searching addresses...</p>
@@ -3566,18 +3944,24 @@ function CartDrawer() {
                 <input
                   required
                   type="text"
-                  placeholder="City"
+                  placeholder="City *"
                   value={form.city}
-                  onChange={(e) => setForm({ ...form, city: e.target.value })}
-                  className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm"
+                  onChange={(e) => {
+                    setForm({ ...form, city: e.target.value });
+                    if (formError) setFormError('');
+                  }}
+                  className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
                 />
                 <input
                   required
                   type="text"
-                  placeholder="Pincode"
+                  placeholder="Pincode *"
                   value={form.pincode}
-                  onChange={(e) => setForm({ ...form, pincode: e.target.value })}
-                  className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm"
+                  onChange={(e) => {
+                    setForm({ ...form, pincode: e.target.value });
+                    if (formError) setFormError('');
+                  }}
+                  className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
                 />
               </div>
 
