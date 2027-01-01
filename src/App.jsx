@@ -42,7 +42,9 @@ import {
   ChevronRight,
   AlertCircle,
   Search,
-  Upload
+  Upload,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 
 // ==========================================
@@ -1142,6 +1144,7 @@ function CustomerAuthGate() {
   const [mode, setMode] = useState('login'); // login | signup
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [resetting, setResetting] = useState(false);
 
@@ -1237,15 +1240,29 @@ function CustomerAuthGate() {
                 </button>
               )}
             </div>
-            <input
-              required
-              type="password"
-              minLength={6}
-              placeholder={mode === 'signup' ? 'Create a password (min 6 chars)' : 'Enter your password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-3 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
-            />
+            <div className="relative">
+              <input
+                required
+                type={showPassword ? 'text' : 'password'}
+                minLength={6}
+                placeholder={mode === 'signup' ? 'Create a password (min 6 chars)' : 'Enter your password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-4 py-3 pr-11 bg-[#FAF9F6] border border-stone-300 text-sm focus:outline-none focus:border-[#1C1917]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-stone-500 hover:text-[#1C1917]"
+              >
+                {showPassword ? (
+                  <EyeOff className="w-4 h-4" />
+                ) : (
+                  <Eye className="w-4 h-4" />
+                )}
+              </button>
+            </div>
           </div>
 
           <button
