@@ -1274,6 +1274,7 @@ function CustomerAuthGate() {
 // ==========================================
 function Navbar() {
   const {
+    user,
     storeSettings,
     page,
     setPage,
@@ -1349,14 +1350,14 @@ function Navbar() {
             </button>
           )}
 
-          {isAdmin && (
+          {user && user.email && (
             <button
-              onClick={() => setIsAuthModalOpen(true)}
+              onClick={() => isAdmin && setIsAuthModalOpen(true)}
               className="hidden sm:flex items-center gap-1.5 px-3.5 py-2 border border-stone-300 bg-white text-[10px] uppercase tracking-[0.12em] font-medium text-stone-700 hover:border-[#1C1917] transition-all"
             >
               <User className="w-3.5 h-3.5" />
               <span className="max-w-[100px] truncate">
-                {ownerSessionEmail ? ownerSessionEmail.split('@')[0] : 'Admin'}
+                {user.email.split('@')[0]}
               </span>
             </button>
           )}
