@@ -212,6 +212,8 @@ export default function App() {
 
   const [cart, setCart] = useState([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isCustomerAuthOpen, setIsCustomerAuthOpen] = useState(false);
+  const [pendingCartAction, setPendingCartAction] = useState(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [ownerSessionEmail, setOwnerSessionEmail] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
@@ -446,8 +448,6 @@ export default function App() {
 
   // Firestore Real-Time Listeners
   useEffect(() => {
-    if (!user) return;
-
     const unsubSettings = onSnapshot(
       getPublicDoc('settings', 'store'),
       (snap) => {
@@ -495,7 +495,7 @@ export default function App() {
       unsubOrders();
       unsubCustom();
     };
-  }, [user]);
+  }, []);
 
   // Real-time Customer Notification Watcher
   useEffect(() => {
@@ -601,7 +601,7 @@ export default function App() {
   };
 
   // Cart Helpers
-  const addToCart = (product, color) => {
+  const performAddToCart = (product, color) => {
     const chosenColor = color || (product.colors && product.colors[0]) || 'Default';
     const itemImage =
       (product.colorImages && product.colorImages[chosenColor]) ||
@@ -629,6 +629,24 @@ export default function App() {
     setIsCartOpen(true);
     showToast(`Added ${product.name} (${chosenColor}) to bag!`);
   };
+
+  const addToCart = (product, color) => {
+    if (!isCustomerLoggedIn) {
+      setPendingCartAction({ product, color });
+      setIsCustomerAuthOpen(true);
+      showToast('Please sign in or create an account to buy products.');
+      return;
+    }
+    performAddToCart(product, color);
+  };
+
+  useEffect(() => {
+    if (isCustomerLoggedIn && pendingCartAction) {
+      performAddToCart(pendingCartAction.product, pendingCartAction.color);
+      setPendingCartAction(null);
+      setIsCustomerAuthOpen(false);
+    }
+  }, [isCustomerLoggedIn, pendingCartAction]);
 
   const updateCartQty = (id, color, delta) => {
     setCart((prev) =>
@@ -1001,6 +1019,8 @@ export default function App() {
     cartCount,
     isCartOpen,
     setIsCartOpen,
+    isCustomerAuthOpen,
+    setIsCustomerAuthOpen,
     isAuthModalOpen,
     setIsAuthModalOpen,
     ownerSessionEmail,
@@ -1023,28 +1043,6 @@ export default function App() {
           </p>
         </div>
       </div>
-    );
-  }
-
-  if (!isCustomerLoggedIn && !isAuthModalOpen) {
-    return (
-      <StoreContext.Provider value={contextValue}>
-        <CustomerAuthGate />
-        {toast && (
-          <div
-            className={`fixed bottom-6 right-6 z-50 px-6 py-3.5 rounded-none shadow-2xl text-white text-xs tracking-wide uppercase font-medium flex items-center gap-2.5 animate-pop-in ${
-              toast.type === 'error' ? 'bg-rose-800' : 'bg-[#1C1917]'
-            }`}
-          >
-            {toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 text-rose-200" />
-            ) : (
-              <Check className="w-4 h-4 text-amber-200" />
-            )}
-            <span>{toast.message}</span>
-          </div>
-        )}
-      </StoreContext.Provider>
     );
   }
 
@@ -1108,6 +1106,9 @@ export default function App() {
 
         {/* Drawers & Modals */}
         {isCartOpen && <CartDrawer />}
+        {isCustomerAuthOpen && !isCustomerLoggedIn && (
+          <CustomerAuthGate onClose={() => { setIsCustomerAuthOpen(false); setPendingCartAction(null); }} />
+        )}
         {isAuthModalOpen && <AuthModal />}
 
         {/* Toast Notification */}
@@ -1133,7 +1134,7 @@ export default function App() {
 // ==========================================
 // CUSTOMER LOGIN / SIGN UP GATE
 // ==========================================
-function CustomerAuthGate() {
+function CustomerAuthGate({ onClose }) {
   const {
     storeSettings,
     signInCustomer,
@@ -1172,8 +1173,18 @@ function CustomerAuthGate() {
   };
 
   return (
-    <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-stone-200 p-8 sm:p-10 shadow-xl space-y-6 animate-pop-in">
+    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="relative w-full max-w-md bg-white border border-stone-200 p-8 sm:p-10 shadow-xl space-y-6 animate-pop-in">
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close sign in dialog"
+            className="absolute top-4 right-4 p-1.5 text-stone-400 hover:text-[#1C1917]"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        )}
         <div className="text-center space-y-2">
           <div className="w-12 h-12 mx-auto bg-[#1C1917] text-amber-200 flex items-center justify-center">
             <Lock className="w-5 h-5" />
@@ -1185,7 +1196,7 @@ function CustomerAuthGate() {
             {storeSettings.businessName}
           </h1>
           <p className="text-[11px] uppercase tracking-[0.2em] text-stone-500">
-            {mode === 'login' ? 'Sign in to enter the store' : 'Create your customer account'}
+            {mode === 'login' ? 'Sign in to buy products' : 'Create your customer account'}
           </p>
         </div>
 
@@ -1273,8 +1284,8 @@ function CustomerAuthGate() {
             {submitting
               ? 'Please wait...'
               : mode === 'login'
-              ? 'Enter Store'
-              : 'Create Account & Enter'}
+              ? 'Sign In & Continue'
+              : 'Create Account & Continue'}
           </button>
         </form>
 
@@ -1395,14 +1406,24 @@ function Navbar() {
             )}
           </button>
 
-          <button
-            onClick={logoutUser}
-            title="Sign Out"
-            className="flex items-center gap-1.5 px-3 py-2 border border-stone-300 bg-white text-[10px] uppercase tracking-[0.15em] font-medium text-stone-700 hover:border-[#1C1917] transition-all"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Sign Out</span>
-          </button>
+          {user ? (
+            <button
+              onClick={logoutUser}
+              title="Sign Out"
+              className="flex items-center gap-1.5 px-3 py-2 border border-stone-300 bg-white text-[10px] uppercase tracking-[0.15em] font-medium text-stone-700 hover:border-[#1C1917] transition-all"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
+          ) : (
+            <button
+              onClick={() => setIsCustomerAuthOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-2 border border-stone-300 bg-white text-[10px] uppercase tracking-[0.15em] font-medium text-stone-700 hover:border-[#1C1917] transition-all"
+            >
+              <User className="w-3.5 h-3.5" />
+              <span>Sign In</span>
+            </button>
+          )}
         </div>
       </div>
 
