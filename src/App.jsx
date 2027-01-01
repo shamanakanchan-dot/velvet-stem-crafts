@@ -448,6 +448,13 @@ export default function App() {
 
   // Firestore Real-Time Listeners
   useEffect(() => {
+    const handleSyncError = (label) => (err) => {
+      if (err?.code === 'permission-denied') {
+        return;
+      }
+      console.error(`${label} sync error:`, err);
+    };
+
     const unsubSettings = onSnapshot(
       getPublicDoc('settings', 'store'),
       (snap) => {
@@ -455,7 +462,7 @@ export default function App() {
           setStoreSettings((prev) => ({ ...prev, ...snap.data() }));
         }
       },
-      (err) => console.error('Settings sync error:', err)
+      handleSyncError('Settings')
     );
 
     const unsubProducts = onSnapshot(
@@ -464,7 +471,7 @@ export default function App() {
         const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         setCloudProducts(list);
       },
-      (err) => console.error('Products sync error:', err)
+      handleSyncError('Products')
     );
 
     const unsubOrders = onSnapshot(
@@ -475,7 +482,7 @@ export default function App() {
           .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         setOrders(list);
       },
-      (err) => console.error('Orders sync error:', err)
+      handleSyncError('Orders')
     );
 
     const unsubCustom = onSnapshot(
@@ -486,7 +493,7 @@ export default function App() {
           .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         setCustomRequests(list);
       },
-      (err) => console.error('Custom requests sync error:', err)
+      handleSyncError('Custom requests')
     );
 
     return () => {
@@ -1173,7 +1180,12 @@ function CustomerAuthGate({ onClose }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (onClose && e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="relative w-full max-w-md bg-white border border-stone-200 p-8 sm:p-10 shadow-xl space-y-6 animate-pop-in">
         {onClose && (
           <button
@@ -1287,6 +1299,16 @@ function CustomerAuthGate({ onClose }) {
               ? 'Sign In & Continue'
               : 'Create Account & Continue'}
           </button>
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full py-3 border border-stone-300 text-stone-600 text-[10px] uppercase tracking-[0.2em] font-semibold hover:border-[#1C1917] hover:text-[#1C1917] transition-all"
+            >
+              ← Back to Browse More
+            </button>
+          )}
         </form>
 
         <p className="text-[11px] text-center text-stone-400">
@@ -1309,8 +1331,8 @@ function Navbar() {
     cartCount,
     recentOrderCodes,
     setIsCartOpen,
+    setIsCustomerAuthOpen,
     isAdmin,
-    ownerSessionEmail,
     setIsAuthModalOpen,
     logoutUser
   } = useStore();
